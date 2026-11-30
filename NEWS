@@ -2,6 +2,42 @@
 Datasmooth Release Notes
 ----------------------
 
+datasmooth 0.8.0 (unreleased)
+
+----
+
+- Packaging moved from setup.py to pyproject.toml; ``scikits`` is now a
+  PEP 420 implicit namespace package. The import path
+  ``from scikits import datasmooth`` is unchanged. Requires Python >= 3.9,
+  NumPy >= 1.23 (incl. 2.x), SciPy >= 1.9.
+- Removed uses of ``np.matrix``.
+- Fixed: the automatic choice of lambda (GCV or stdev) frequently returned
+  the initial guess unchanged (lambda = 1.0). The Nelder-Mead simplex started
+  at log10(1) = 0 with a 0.00025-wide initial step, already inside its own
+  convergence tolerance. The search now evaluates the criterion at
+  lmbd_guess * 10**[-8, ..., 8] (one point per decade) and refines the best
+  point with a bounded Brent search (~23 evaluations; 0.7.x allowed up to
+  50). A RuntimeWarning is issued if the optimum is at the edge of the range
+  (unless the criterion has flattened out in the large-lambda limit) or if
+  stdev cannot be matched. Settings are in ``lambda_search``;
+  ``fmin_options`` is now unused.
+- The regularized least-squares problem is solved by QR factorization of
+  the stacked system instead of the normal equations, so the error scales
+  with the square root of their condition number. This matters at large
+  lambda / high d (e.g. d=4, N=100,
+  lambda=1e5 previously gave meaningless results). GCV's trace(H) comes from
+  the same factorization.
+- Fixed midpointrule with d=0.
+- New ``derivative_points(x, d)``: x-locations matching the output of
+  ``calc_derivative`` / ``smooth_data(..., derivative=d)``.
+- Inputs may be any array-like (lists etc.) and are validated (lengths,
+  finiteness, non-negative weights, non-zero y for relative=True, ...).
+- Messages that were printed are now warnings; cvxopt not being installed is
+  silent until ``smooth_data_constr`` is called (which raises ImportError).
+- New examples/differentiation.py; examples use matplotlib.pyplot explicitly.
+- Removed the stale pydoc HTML docs; see README.md.
+
+
 datasmooth 0.7.2 (unreleased)
 
 ----
