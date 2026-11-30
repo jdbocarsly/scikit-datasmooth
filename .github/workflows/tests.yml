@@ -11,14 +11,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-latest, python: "3.9", deps: "numpy<2 scipy" }
+          - { os: ubuntu-24.04, python: "3.9", deps: "'numpy<2' scipy" }
           - { os: ubuntu-latest, python: "3.12", deps: "numpy scipy cvxopt matplotlib" }
           - { os: ubuntu-latest, python: "3.13", deps: "numpy scipy cvxopt matplotlib" }
           - { os: macos-latest, python: "3.13", deps: "numpy scipy cvxopt matplotlib" }
           - { os: windows-latest, python: "3.13", deps: "numpy scipy cvxopt matplotlib" }
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: ${{ matrix.python }}
       - name: Install
