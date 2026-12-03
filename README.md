@@ -28,6 +28,12 @@ pip install "git+https://github.com/jdbocarsly/scikit-datasmooth.git@upgrades"
 pip install "scikit.datasmooth[constrained] @ git+https://github.com/jdbocarsly/scikit-datasmooth.git@upgrades"
 ```
 
+On Apple Silicon Macs, cvxopt 1.3.3 has no prebuilt wheel and fails to
+build from source. Add `--only-binary cvxopt` to the second command so that
+pip uses cvxopt 1.3.2, which has wheels for Python up to 3.12. On Python
+3.13+, install cvxopt from conda-forge instead. The `[constrained]` extra is
+only needed for `smooth_data_constr`.
+
 With uv, use `uv pip install` with the same arguments, or
 `uv add "git+https://github.com/jdbocarsly/scikit-datasmooth.git" --branch upgrades`
 in a uv project. To pin an exact version for reproducibility, replace
