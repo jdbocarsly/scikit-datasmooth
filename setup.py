@@ -12,7 +12,7 @@ MAINTAINER_EMAIL    = 'jjstickel@gmail.com'
 URL                 = 'https://github.com/jjstickel/scikit-datasmooth/'
 LICENSE             = 'BSD'
 DOWNLOAD_URL        = 'http://pypi.python.org/pypi/scikits.datasmooth/'
-VERSION             = '0.7.1'
+VERSION             = '0.7.2'
 
 from setuptools import setup, find_packages
 
@@ -21,7 +21,6 @@ setup(
     name=DISTNAME,
     version=VERSION,
     url=URL,
-    namespace_packages=['scikits'],
     install_requires=['numpy', 'scipy'],
     extras_require={
         'all': ['cvxopt']

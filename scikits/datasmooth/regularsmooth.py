@@ -222,7 +222,7 @@ def variance_gcv(log10lmbd, data, matrices):
     Solve for optimal lambda by using this function with fmin.
     """
     # TODO: implement Eiler's partial H computation for large datasets
-    lmbd = 10**np.asscalar(log10lmbd)
+    lmbd = 10**np.asarray(log10lmbd).item()
     A, b = matrices.build_linear_system(lmbd, data)
     yhat = solve(A, b)
     M = matrices.M
@@ -237,7 +237,7 @@ def variance_std(log10lmbd, data, matrices, stdev, relative):
 
     Solve for optimal lambda by using this function with fmin.
     """
-    lmbd = 10**np.asscalar(log10lmbd)
+    lmbd = 10**np.asarray(log10lmbd).item()
     yhat = regularize_data(lmbd, data, matrices)
     y_diff = dot_array1d(matrices.M, yhat) - data.y
     if relative:
@@ -263,7 +263,7 @@ class Data(object):
         if not self.x.size == self.y.size:
             raise ValueError('x and y must be equal length 1D arrays')
         if not all(np.diff(self.xhat)>0):
-            if np.alltrue(self.xhat == self.x):
+            if np.array_equal(self.xhat, self.x):
                 raise ValueError('x must be monotonically increasing if a '
                                  'separate xhat is not provided')
             else:

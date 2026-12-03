@@ -2,6 +2,20 @@
 Datasmooth Release Notes
 ----------------------
 
+datasmooth 0.7.2 (unreleased)
+
+----
+
+Minimal changes to run with current Python, NumPy (2.x) and setuptools:
+
+- replace np.asscalar and np.alltrue, which were removed from NumPy
+- fix the error raised for a non-increasing xhat: comparing arrays of
+  different lengths raises in NumPy 2 instead of returning False
+- make 'scikits' a pkgutil-style namespace package instead of using
+  pkg_resources, and drop the deprecated namespace_packages setup option
+
+
+
 datasmooth 0.7.1 2017-12-26
 
 ----
