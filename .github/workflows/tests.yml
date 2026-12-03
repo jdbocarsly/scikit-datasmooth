@@ -1,0 +1,33 @@
+name: tests
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, python: "3.9", deps: "'numpy<2' scipy" }
+          - { os: ubuntu-latest, python: "3.12", deps: "numpy scipy cvxopt matplotlib" }
+          - { os: ubuntu-latest, python: "3.13", deps: "numpy scipy cvxopt matplotlib" }
+          - { os: macos-latest, python: "3.13", deps: "numpy scipy cvxopt matplotlib" }
+          - { os: windows-latest, python: "3.13", deps: "numpy scipy cvxopt matplotlib" }
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install ${{ matrix.deps }} pytest
+          python -m pip install .
+      - name: Test
+        # run from a clean directory so the installed package is tested
+        run: |
+          mkdir _run && cd _run
+          python -m pytest -v -c ../pytest.ini --rootdir .. ../tests
