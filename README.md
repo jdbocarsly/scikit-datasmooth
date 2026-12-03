@@ -17,10 +17,28 @@ roughly independent of the number of points and the x-range.
 
 ## Installation
 
+This updated version is not on PyPI (`pip install scikit.datasmooth` gives
+the old 0.7.1, which does not run on current NumPy). Install it from the
+`upgrades` branch of this fork on GitHub:
+
 ```bash
-pip install -e .                # numpy and scipy only
-pip install -e ".[constrained]" # + cvxopt, for smooth_data_constr
-pip install -e ".[test]"        # + pytest, mpmath
+pip install "git+https://github.com/jdbocarsly/scikit-datasmooth.git@upgrades"
+
+# with the optional cvxopt dependency, for smooth_data_constr
+pip install "scikit.datasmooth[constrained] @ git+https://github.com/jdbocarsly/scikit-datasmooth.git@upgrades"
+```
+
+With uv, use `uv pip install` with the same arguments, or
+`uv add "git+https://github.com/jdbocarsly/scikit-datasmooth.git" --branch upgrades`
+in a uv project. To pin an exact version for reproducibility, replace
+`@upgrades` with a commit hash.
+
+For development, clone the repository and install it in editable mode:
+
+```bash
+git clone -b upgrades https://github.com/jdbocarsly/scikit-datasmooth.git
+cd scikit-datasmooth
+pip install -e ".[test]"        # + pytest, mpmath; add ,constrained for cvxopt
 ```
 
 Requires Python ≥ 3.9, NumPy ≥ 1.23 (including 2.x) and SciPy ≥ 1.9.
