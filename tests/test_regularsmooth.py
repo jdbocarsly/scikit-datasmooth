@@ -1,8 +1,4 @@
-"""Behavioural tests for scikits.datasmooth.
-
-Tests marked ``xfail(strict=True)`` document known bugs in the current
-implementation; they must start passing (and lose the marker) when fixed.
-"""
+"""Behavioural tests for scikits.datasmooth."""
 import numpy as np
 import pytest
 
@@ -16,15 +12,11 @@ def rms(a):
     return float(np.sqrt(np.mean(np.square(a))))
 
 
-def diff_points(x, d):
-    """x-locations of an order-d finite difference: mean of x[i..i+d]."""
-    return np.convolve(x, np.full(d + 1, 1.0 / (d + 1)), mode="valid")
+diff_points = ds.derivative_points
 
 
 def gcv(x, y, lmbd, d=2, xhat=None):
-    data = rs.Data(np.asarray(x), np.asarray(y), xhat)
-    matrices = rs.RegularizationMatrices(data, d, None, False, False)
-    return np.asarray(rs.variance_gcv(np.log10([lmbd]), data, matrices)).item()
+    return rs._RegularizationProblem(x, y, xhat, d).gcv(lmbd)
 
 
 # ---------------------------------------------------------------------------
@@ -48,6 +40,20 @@ def test_derivative_matrix_shape_and_identity():
     np.testing.assert_array_equal(ds.derivative_matrix(x, 0), np.eye(7))
     assert ds.derivative_matrix(x, 1).shape == (6, 7)
     assert ds.derivative_matrix(x, 3).shape == (4, 7)
+    assert ds.derivative_matrix(list(x), 2).shape == (5, 7)  # accepts lists
+
+
+def test_derivative_points_uniform_grid():
+    x = np.arange(6.0)
+    np.testing.assert_allclose(ds.derivative_points(x, 1), x[:-1] + 0.5)
+    np.testing.assert_allclose(ds.derivative_points(x, 2), x[1:-1])
+    np.testing.assert_allclose(ds.derivative_points(x, 0), x)
+
+
+@pytest.mark.parametrize("d", [-1, 1.5, 10])
+def test_derivative_matrix_rejects_bad_order(d):
+    with pytest.raises((ValueError, TypeError)):
+        ds.derivative_matrix(np.arange(10.0), d)
 
 
 # ---------------------------------------------------------------------------
@@ -69,8 +75,6 @@ def test_moderately_large_lambda_gives_least_squares_polynomial(d):
                                atol=0.02)
 
 
-@pytest.mark.xfail(strict=True, reason="normal equations are ill-conditioned "
-                   "(cond ~ lmbd * N**(d+1)); solution is wrong at large lmbd")
 @pytest.mark.parametrize("d", [2, 3, 4])
 def test_large_lambda_is_numerically_stable(d):
     x, y = ordered(jitter=True)
@@ -106,6 +110,20 @@ def test_gcv_improves_on_raw_data():
     assert rms(yh - np.sin(x)) < 0.5 * rms(y - np.sin(x))
 
 
+def test_gcv_trace_matches_explicit_hat_matrix():
+    x, y = scattered(n=30)
+    xhat = np.linspace(x.min(), x.max(), 45)
+    p = rs._RegularizationProblem(x, y, xhat, d=3,
+                                  weights=np.linspace(0.5, 1.5, 30))
+    lmbd = 1e-2
+    A = p.M.T @ np.diag(p.w) @ p.M + lmbd * p.DtUD
+    np.testing.assert_allclose(p.MtWM + lmbd * p.DtUD, A)
+    H = p.M @ np.linalg.solve(A, p.M.T @ np.diag(p.w))
+    r = H @ y - y
+    expected = (r @ r) / p.N / (1 - np.trace(H) / p.N) ** 2
+    assert p.gcv(lmbd) == pytest.approx(expected, rel=1e-10)
+
+
 def test_gcv_lambda_is_local_minimum_of_gcv_curve():
     x, y = ordered(seed=12)
     _, lmbd = ds.smooth_data(x, y, d=2)
@@ -113,9 +131,6 @@ def test_gcv_lambda_is_local_minimum_of_gcv_curve():
     assert g <= gcv(x, y, lmbd * 3) and g <= gcv(x, y, lmbd / 3)
 
 
-@pytest.mark.xfail(strict=True, reason="Nelder-Mead starts at log10(1)=0 with "
-                   "a 0.00025-wide simplex, inside its own xtol, so it often "
-                   "stops immediately and returns lmbd_guess")
 @pytest.mark.parametrize("seed", [6, 7])
 def test_default_guess_is_not_returned_unchanged(seed):
     x, y = ordered(jitter=True, seed=seed)
@@ -124,13 +139,66 @@ def test_default_guess_is_not_returned_unchanged(seed):
     assert gcv(x, y, lmbd, d=4) < gcv(x, y, 1.0, d=4)
 
 
+def test_edge_of_search_range_warns():
+    x, y = ordered(n=200, seed=13, noise=0.1)
+    # unreachable target: even the interpolant has std > 0
+    with pytest.warns(RuntimeWarning) as record:
+        ds.smooth_data(x, y, d=2, stdev=1e-9)
+    messages = " ".join(str(w.message) for w in record)
+    assert "edge of the search range" in messages
+    assert "could not match stdev" in messages
+
+
+def test_unreachable_large_stdev_warns():
+    x, y = ordered(n=100, seed=13, noise=0.1)
+    with pytest.warns(RuntimeWarning, match="could not match stdev"):
+        ds.smooth_data(x, y, d=2, stdev=10.0)
+
+
+def test_no_warning_when_gcv_is_flat_at_large_lambda():
+    """A quarter sine with d=3 and heavy noise: GCV is minimized in the flat
+    large-lambda limit (the least-squares quadratic). That is a legitimate
+    answer, so no edge-of-range warning (which would raise under -W error)."""
+    rng = np.random.default_rng(0)
+    x = np.sort(rng.uniform(0, 1, 100))
+    y = np.sin(0.5 * np.pi * x) + 0.3 * rng.standard_normal(x.size)
+    yh, lmbd = ds.smooth_data(x, y, d=3)
+    assert lmbd >= 1e7
+    np.testing.assert_allclose(yh, np.polyval(np.polyfit(x, y, 2), x),
+                               atol=1e-3)
+
+
+def test_number_of_criterion_evaluations(monkeypatch):
+    calls = []
+    orig = rs._RegularizationProblem.gcv
+    monkeypatch.setattr(rs._RegularizationProblem, "gcv",
+                        lambda self, lm: calls.append(lm) or orig(self, lm))
+    ds.smooth_data(*ordered(seed=28), d=2)
+    assert len(calls) <= 35  # 17-point grid + Brent refinement
+
+
+def test_lambda_search_settings(monkeypatch):
+    x, y = ordered(seed=26)
+    monkeypatch.setitem(ds.lambda_search, "span", 1.0)
+    # grid is [1, 10, 100]; the optimum (~1e-3) lies well below it
+    with pytest.warns(RuntimeWarning, match="edge"):
+        _, lmbd = ds.smooth_data(x, y, d=2, lmbd_guess=10.0)
+    assert lmbd == pytest.approx(1.0)
+
+
+def test_lmbd_guess_does_not_change_answer_much():
+    x, y = ordered(seed=15)
+    _, l1 = ds.smooth_data(x, y, lmbd_guess=1e-3)
+    _, l2 = ds.smooth_data(x, y, lmbd_guess=1e1)
+    assert abs(np.log10(l1) - np.log10(l2)) < 0.1
+
+
 def test_stdev_matching_from_good_guess():
     x, y = ordered(n=200, seed=13, noise=0.1)
     yh, _ = ds.smooth_data(x, y, d=4, stdev=0.1, lmbd_guess=1e-3)
     assert np.std(y - yh, ddof=1) == pytest.approx(0.1, rel=0.02)
 
 
-@pytest.mark.xfail(strict=True, reason="lambda search stalls at lmbd_guess=1")
 @pytest.mark.parametrize("stdev", [0.05, 0.1, 0.2])
 def test_stdev_matching(stdev):
     x, y = ordered(n=200, seed=13, noise=stdev)
@@ -138,7 +206,6 @@ def test_stdev_matching(stdev):
     assert np.std(y - yh, ddof=1) == pytest.approx(stdev, rel=0.02)
 
 
-@pytest.mark.xfail(strict=True, reason="lambda search stalls at lmbd_guess=1")
 def test_relative_stdev_matching():
     rng = np.random.default_rng(14)
     x = np.linspace(0, 3, 150)
@@ -202,8 +269,7 @@ def test_scattered_with_duplicates_and_extrapolation():
 def test_mapping_matrix_interpolates_linearly():
     x = np.array([0.0, 0.25, 1.0, 1.5, 3.0, -0.5])
     xhat = np.array([0.0, 1.0, 2.0])
-    data = rs.Data(x, np.ones_like(x), xhat)
-    M = np.asarray(rs.RegularizationMatrices(data, 1, None, False, False).M)
+    M = rs._RegularizationProblem(x, np.ones_like(x), xhat, d=1).M
     np.testing.assert_allclose(M @ (2 * xhat + 1), 2 * x + 1)
     np.testing.assert_allclose(M.sum(axis=1), 1.0)
 
@@ -237,10 +303,7 @@ def test_uniform_weights_scale_like_lambda():
         ds.smooth_data(x, y, lmbd=0.25e-2), atol=1e-10)
 
 
-@pytest.mark.parametrize("d", [
-    pytest.param(0, marks=pytest.mark.xfail(
-        strict=True, reason="integration submatrix slice is empty for d=0")),
-    1, 2, 3, 4])
+@pytest.mark.parametrize("d", [0, 1, 2, 3, 4])
 def test_midpointrule_all_orders(d):
     x, y = ordered(jitter=True, seed=23)
     yh = ds.smooth_data(x, y, d=d, lmbd=1e-3, midpointrule=True)
@@ -249,7 +312,8 @@ def test_midpointrule_all_orders(d):
 
 def test_midpointrule_ignored_with_xhat():
     x, y = ordered()
-    a = ds.smooth_data(x, y, lmbd=1e-2, xhat=x, midpointrule=True)
+    with pytest.warns(UserWarning, match="midpointrule"):
+        a = ds.smooth_data(x, y, lmbd=1e-2, xhat=x, midpointrule=True)
     np.testing.assert_allclose(a, ds.smooth_data(x, y, lmbd=1e-2), atol=1e-10)
 
 
@@ -257,8 +321,8 @@ def test_return_types():
     x, y = ordered()
     out = ds.smooth_data(x, y, lmbd=1.0)
     assert isinstance(out, np.ndarray) and out.ndim == 1
-    yh, lmbd = ds.smooth_data(x, y)
-    assert np.ndim(lmbd) == 0 and yh.ndim == 1
+    yh, lmbd = ds.smooth_data(list(x), list(y))  # lists are accepted
+    assert isinstance(lmbd, float) and yh.ndim == 1
 
 
 # ---------------------------------------------------------------------------
@@ -269,6 +333,13 @@ def test_return_types():
     (dict(y=np.ones(5)), "equal length"),
     (dict(x=np.r_[0.0, 2.0, 1.0, 3.0, 4.0, 5.0]), "x must be monotonically"),
     (dict(xhat=np.r_[0.0, 2.0, 1.0]), "xhat must be monotonically"),
+    (dict(d=6), "smoothing points"),
+    (dict(weights=np.ones(3)), "same length"),
+    (dict(weights=-np.ones(6)), "non-negative"),
+    (dict(y=np.r_[0.0, 1, 2, 3, 4, 5], relative=True), "non-zero"),
+    (dict(y=np.r_[np.nan, 1, 2, 3, 4, 5]), "finite"),
+    (dict(lmbd=-1.0), "non-negative"),
+    (dict(lmbd=None, lmbd_guess=0.0), "positive"),
 ])
 def test_validation(kwargs, match):
     args = dict(x=np.arange(6.0), y=np.arange(6.0) ** 2, d=2, lmbd=1.0)
@@ -304,3 +375,9 @@ def test_constrained_enforces_constraints():
     assert np.all(D1 @ yh >= -1e-6)  # monotone increasing
     yu = ds.smooth_data(x, y, d=4, lmbd=1e-3)
     assert abs(yu[0]) > 1e-3 or np.any(D1 @ yu < 0)
+
+
+def test_constrained_missing_cvxopt(monkeypatch):
+    monkeypatch.setattr(rs, "cvxopt", None)
+    with pytest.raises(ImportError, match="cvxopt"):
+        ds.smooth_data_constr(np.arange(5.0), np.arange(5.0), 2, 1.0)

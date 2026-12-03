@@ -1,3 +1,0 @@
-include NEWS
-recursive-include docs *
-recursive-include examples *

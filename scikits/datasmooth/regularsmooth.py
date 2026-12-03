@@ -4,16 +4,15 @@ Smooth data by regularization.
 Implementation Notes
 --------------------
     Smooth data by regularization as described in [1]. Optimal values
-    for the regularization parameter, lambda, can be calulated using
+    for the regularization parameter, lambda, can be calculated using
     the generalized cross-validation method described in [2] or by
     constraining the standard deviation between the smoothed and
     measured data as described in [3]. Both methods for calculating
     lambda are reviewed in [1].
 
     Smoothing with constraints is also implemented, but without the
-    features for determining an optimal value for the regularizaiton
-    parameter. Requires the cvxopt module (constrained smoothing is
-    disabled if cvxopt is not installed).
+    features for determining an optimal value for the regularization
+    parameter. Requires the optional ``cvxopt`` package.
 
 References
 ----------
@@ -22,84 +21,326 @@ References
     [3] AIChE J. (2006) 52, 325
 """
 
-#Copyright (c) 2010, Jonathan Stickel
+# Copyright (c) 2010, Jonathan Stickel
 #
-#All rights reserved.
+# All rights reserved.
 #
 #
-#Redistribution and use in source and binary forms, with or without
-#modification, are permitted provided that the following conditions
-#are met:
+# Redistribution and use in source and binary forms, with or without
+# modification, are permitted provided that the following conditions
+# are met:
 #
-#  Redistributions of source code must retain the above copyright
-#  notice, this list of conditions and the following disclaimer.
+#   Redistributions of source code must retain the above copyright
+#   notice, this list of conditions and the following disclaimer.
 #
-#  Redistributions in binary form must reproduce the above copyright
-#  notice, this list of conditions and the following disclaimer in the
-#  documentation and/or other materials provided with the
-#  distribution.
+#   Redistributions in binary form must reproduce the above copyright
+#   notice, this list of conditions and the following disclaimer in the
+#   documentation and/or other materials provided with the
+#   distribution.
 #
-#  Neither the name of Jonathan Stickel nor the names of any
-#  contributors may be used to endorse or promote products derived
-#  from this software without specific prior written permission.
+#   Neither the name of Jonathan Stickel nor the names of any
+#   contributors may be used to endorse or promote products derived
+#   from this software without specific prior written permission.
 #
-#THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
-#"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
-#LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
-#A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
-#OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
-#SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
-#LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
-#DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
-#THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
-#(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
-#OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+# THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+# "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+# LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+# A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+# OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+# SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+# LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+# DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+# THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+# (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+# OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+import operator
+import warnings
 
 import numpy as np
-from scipy.linalg import solve
-from scipy import optimize
+from scipy import linalg, optimize
 
-# if cvxopt is not installed, skip code related to constrained smoothing
-try:
+try:  # constrained smoothing is optional
     import cvxopt
-    from cvxopt import solvers as cvxslvrs
-    __all__ = ['smooth_data', 'smooth_data_constr', 'fmin_options','calc_derivative', 'derivative_matrix']
-    cvxslvrs.options['show_progress'] = False
-    incl_const = True
-except ImportError:
-    print('The module "cvxopt" is not installed.  Constrained smoothing will not be available.')
-    __all__ = ['smooth_data', 'fmin_options','calc_derivative', 'derivative_matrix']
-    incl_const = False
+    from cvxopt import solvers as _cvxsolvers
+except ImportError:  # pragma: no cover - depends on environment
+    cvxopt = None
+    _cvxsolvers = None
 
+__all__ = [
+    "smooth_data",
+    "smooth_data_constr",
+    "calc_derivative",
+    "derivative_matrix",
+    "derivative_points",
+    "lambda_search",
+    "fmin_options",
+]
 
+#: Settings for the search for the optimal regularization parameter. The
+#: search covers ``lmbd_guess * 10**[-span, +span]`` with a grid of
+#: ``points_per_decade`` points per decade, then refines the best grid point
+#: to within ``xtol`` decades. Modify this dict in place to change them.
+lambda_search = dict(span=8.0, points_per_decade=1, xtol=1e-2)
+
+#: Deprecated and unused since 0.8 (the Nelder-Mead search it configured has
+#: been replaced; see ``lambda_search``). Kept so that old imports still work.
 fmin_options = dict(disp=False, maxfun=50, xtol=1e-2, ftol=1e-6)
 
-def is_even(val):
-    return np.mod(val, 2) == 0
 
-def as_array1d(a):
-    return np.asarray(a).ravel()
+# ---------------------------------------------------------------------------
+# Derivative helpers
+# ---------------------------------------------------------------------------
 
-def dot_array1d(mat, a):
-    return np.dot(np.asarray(mat), np.asarray(a)).ravel()
+def _as_order(d, name="d"):
+    try:
+        d = operator.index(d)
+    except TypeError:
+        raise TypeError(f"{name} must be an integer, got {d!r}") from None
+    if d < 0:
+        raise ValueError(f"{name} must be non-negative, got {d}")
+    return d
+
+
+def _as_1d_float(a, name):
+    arr = np.asarray(a, dtype=float)
+    if arr.ndim != 1:
+        arr = arr.ravel()
+    if not np.all(np.isfinite(arr)):
+        raise ValueError(f"{name} must contain only finite values")
+    return arr
+
 
 def derivative_matrix(x, d=1):
-    """Return order `d` derivative matrix."""
-    num_pts = len(x)
-    if d == 0:
-        return np.identity(num_pts)
-    dx = x[d:] - x[:-d]
-    V = np.diag(1.0 / dx)
-    D_diff = np.diff(derivative_matrix(x, d - 1), axis=0)
-    D = d * np.dot(V, D_diff)
-    #return np.asmatrix(D)
+    """Return the order-`d` finite-difference derivative matrix for grid `x`.
+
+    The matrix has shape ``(len(x) - d, len(x))``. Row ``i`` is ``d!`` times
+    the divided difference over ``x[i], ..., x[i+d]``, which is exact for
+    polynomials of degree ``d`` on any (possibly non-uniform) grid. The
+    estimate is located approximately at ``derivative_points(x, d)[i]``.
+    """
+    x = _as_1d_float(x, "x")
+    d = _as_order(d)
+    n = x.size
+    if d >= n:
+        raise ValueError(f"need more than d={d} points, got {n}")
+    D = np.identity(n)
+    for k in range(1, d + 1):
+        dx = x[k:] - x[:-k]
+        D = k * np.diff(D, axis=0) / dx[:, np.newaxis]
     return D
 
-def calc_derivative(x, y, d=1):
-    """Return order `d` derivative"""
-    D = derivative_matrix(x, d=d)
-    return dot_array1d(D, y)
 
+def calc_derivative(x, y, d=1):
+    """Return the order-`d` finite-difference derivative of `y` w.r.t. `x`.
+
+    The result has length ``len(x) - d``; see :func:`derivative_points` for
+    the corresponding x-locations.
+    """
+    return derivative_matrix(x, d=d) @ _as_1d_float(y, "y")
+
+
+def derivative_points(x, d=1):
+    """Return the x-locations of the values returned by :func:`calc_derivative`.
+
+    Each order-`d` difference uses the points ``x[i], ..., x[i+d]``; the
+    location reported is their mean (exactly the midpoint/centre for a
+    uniform grid). The result has length ``len(x) - d``.
+    """
+    x = _as_1d_float(x, "x")
+    d = _as_order(d)
+    if d >= x.size:
+        raise ValueError(f"need more than d={d} points, got {x.size}")
+    return np.convolve(x, np.full(d + 1, 1.0 / (d + 1)), mode="valid")
+
+
+# ---------------------------------------------------------------------------
+# Regularization problem
+# ---------------------------------------------------------------------------
+
+class _RegularizationProblem:
+    """Pre-assembled matrices for the Tikhonov smoothing problem.
+
+    Minimizes ``(y - M yhat)' W (y - M yhat) + lmbd/delta * yhat' D' U D yhat``
+    where ``M`` linearly interpolates the smooth curve at ``xhat`` onto the
+    data points ``x``, ``D`` is the order-`d` derivative matrix on ``xhat``,
+    and ``W`` and ``U`` are diagonal weight/integration matrices.
+    """
+
+    def __init__(self, x, y, xhat=None, d=2, weights=None, relative=False,
+                 midpointrule=False):
+        x = _as_1d_float(x, "x")
+        y = _as_1d_float(y, "y")
+        if x.size != y.size:
+            raise ValueError("x and y must be equal length 1D arrays")
+        if xhat is None:
+            if not np.all(np.diff(x) > 0):
+                raise ValueError("x must be monotonically increasing if a "
+                                 "separate xhat is not provided")
+            xhat = x
+        else:
+            xhat = _as_1d_float(xhat, "xhat")
+            if not np.all(np.diff(xhat) > 0):
+                raise ValueError("xhat must be monotonically increasing")
+        d = _as_order(d)
+        if xhat.size < 2 or xhat.size <= d:
+            raise ValueError(f"need at least max(2, d+1) = {max(2, d + 1)} "
+                             f"smoothing points, got {xhat.size}")
+        if relative and np.any(y == 0):
+            raise ValueError("relative=True requires all y values to be "
+                             "non-zero")
+
+        self.x, self.y, self.xhat, self.d = x, y, xhat, d
+        self.N, self.Nhat = x.size, xhat.size
+
+        self.D = derivative_matrix(xhat, d)
+        self.M = self._mapping_matrix()
+        w, u = self._weight_vectors(weights, relative, midpointrule)
+        self.w = w
+
+        # Scale lambda so that it is roughly independent of N and x-range.
+        delta = np.sum(self.D ** 2) / float(self.Nhat) ** (2 + d)
+        # Least-squares blocks: minimize ||Wh (M yhat - y)||^2 + lmbd ||Uh D yhat||^2
+        self._WhM = np.sqrt(w)[:, np.newaxis] * self.M
+        self._Why = np.sqrt(w) * y
+        self._UhD = np.sqrt(u / delta)[:, np.newaxis] * self.D
+
+    # normal-equation matrices (used by the constrained QP and in tests)
+    @property
+    def MtWM(self):
+        return self._WhM.T @ self._WhM
+
+    @property
+    def DtUD(self):
+        return self._UhD.T @ self._UhD
+
+    @property
+    def MtWy(self):
+        return self._WhM.T @ self._Why
+
+    # -- construction helpers ------------------------------------------------
+    def _mapping_matrix(self):
+        """Linear interpolation matrix that maps `yhat` (at xhat) onto `x`."""
+        x, xhat = self.x, self.xhat
+        idx = np.searchsorted(xhat, x, side="right") - 1
+        # allow "extrapolation", i.e. data beyond the ends of xhat
+        idx = np.clip(idx, 0, self.Nhat - 2)
+        frac = (x - xhat[idx]) / (xhat[idx + 1] - xhat[idx])
+        rows = np.arange(self.N)
+        M = np.zeros((self.N, self.Nhat))
+        M[rows, idx] = 1.0 - frac
+        M[rows, idx + 1] = frac
+        return M
+
+    def _weight_vectors(self, weights, relative, midpointrule):
+        """Return the diagonals of the fit (W) and roughness (U) matrices."""
+        if weights is None:
+            w = np.ones(self.N)
+        else:
+            w = _as_1d_float(weights, "weights")
+            if w.size != self.N:
+                raise ValueError("weights must have the same length as y")
+            if np.any(w < 0):
+                raise ValueError("weights must be non-negative")
+        if relative:
+            w = w / self.y ** 2
+        if midpointrule:
+            # midpoint-rule integration weights; xhat is x here
+            x = self.x
+            b = np.empty(self.N)
+            b[1:-1] = (x[2:] - x[:-2]) / 2.0
+            b[0] = (x[1] - x[0]) / 2.0
+            b[-1] = (x[-1] - x[-2]) / 2.0
+            w = w * b
+            start = self.d // 2
+            u = b[start:start + self.Nhat - self.d]
+        else:
+            u = np.ones(self.Nhat - self.d)
+        return w, u
+
+    # -- solving -------------------------------------------------------------
+    def _qr(self, lmbd):
+        """QR-factorize the stacked least-squares system for `lmbd`.
+
+        Working with the stacked system instead of the normal equations
+        keeps the condition number at the square root of that of
+        ``M'WM + lmbd D'UD``, which matters for large lambda or large d.
+        """
+        S = np.vstack((self._WhM, np.sqrt(lmbd) * self._UhD))
+        Q, R = linalg.qr(S, mode="economic", check_finite=False)
+        return Q, R
+
+    def _solve_qr(self, Q, R):
+        rhs = Q[:self.N].T @ self._Why
+        try:
+            return linalg.solve_triangular(R, rhs, check_finite=False)
+        except linalg.LinAlgError:  # singular, e.g. lmbd = 0 with xhat
+            return linalg.lstsq(R, rhs, check_finite=False)[0]
+
+    def solve(self, lmbd):
+        return self._solve_qr(*self._qr(lmbd))
+
+    def residuals(self, yhat):
+        return self.M @ yhat - self.y
+
+    # -- criteria for choosing lambda ---------------------------------------
+    def gcv(self, lmbd):
+        """Generalized cross-validation variance estimate."""
+        Q, R = self._qr(lmbd)
+        r = self.residuals(self._solve_qr(Q, R))
+        # H = M A^-1 M' W is similar to (W^1/2 M R^-1)(...)' = Q_top Q_top',
+        # so trace(H) = ||Q_top||_F^2
+        tr_H = np.sum(Q[:self.N] ** 2)
+        return float(r @ r) / self.N / (1.0 - tr_H / self.N) ** 2
+
+    def stdev_mismatch(self, lmbd, stdev, relative):
+        """Squared difference between std(y - yhat) and the target `stdev`."""
+        r = self.residuals(self.solve(lmbd))
+        if relative:
+            r = r / self.y
+        return (np.std(r, ddof=1) - stdev) ** 2
+
+
+def _minimize_log10(func, lmbd_guess):
+    """Minimize ``func(lmbd)`` over log10(lmbd).
+
+    A coarse scan over ``lmbd_guess * 10**[-span, span]`` locates the global
+    minimum on the grid; it is then refined with a bounded Brent search to
+    within ``xtol`` decades. Settings are in the module-level dict
+    ``lambda_search``.
+    """
+    if not lmbd_guess > 0:
+        raise ValueError("lmbd_guess must be positive")
+    span = float(lambda_search["span"])
+    npts = int(round(2 * span * lambda_search["points_per_decade"])) + 1
+    center = np.log10(lmbd_guess)
+    grid = np.linspace(center - span, center + span, npts)
+    vals = np.array([func(10.0 ** p) for p in grid])
+    vals[~np.isfinite(vals)] = np.inf
+    i = int(np.argmin(vals))
+    if i in (0, npts - 1):
+        # Only warn if the criterion is still changing at the edge. At the
+        # upper edge the fit converges to the least-squares polynomial of
+        # degree d-1 (the lambda -> inf limit), so a slowly flattening
+        # criterion there is not a problem; at the lower edge it may be.
+        j, rtol = (1, 1e-3) if i == 0 else (npts - 2, 1e-2)
+        if abs(vals[j] - vals[i]) > rtol * abs(vals[i]):
+            warnings.warn(
+                f"optimal lambda is at the edge of the search range "
+                f"[{10 ** grid[0]:.3g}, {10 ** grid[-1]:.3g}]; the result may "
+                f"not be optimal. Adjust lmbd_guess or lambda_search['span'].",
+                RuntimeWarning, stacklevel=3)
+        return float(10.0 ** grid[i])
+    res = optimize.minimize_scalar(
+        lambda p: func(10.0 ** p), bounds=(grid[i - 1], grid[i + 1]),
+        method="bounded", options=dict(xatol=lambda_search["xtol"]))
+    best = res.x if res.fun <= vals[i] else grid[i]
+    return float(10.0 ** best)
+
+
+# ---------------------------------------------------------------------------
+# Public API
+# ---------------------------------------------------------------------------
 
 def smooth_data(x, y, d=2, lmbd=None, derivative=0, xhat=None, stdev=None,
                 lmbd_guess=1.0, weights=None, relative=False,
@@ -115,322 +356,145 @@ def smooth_data(x, y, d=2, lmbd=None, derivative=0, xhat=None, stdev=None,
 
     Parameters
     ----------
-    x : 1D array
-        Data x-values.
-    y : 1D array
+    x : array_like, 1D
+        Data x-values. Must be strictly increasing unless `xhat` is given, in
+        which case `x` may be scattered (unordered, repeated).
+    y : array_like, 1D
         Data y-values.
-
-    Optional Parameters
-    -------------------
-    xhat : 1D array
-        A vector of x-values to use for the smooth curve; must be monotonically
-        increasing.
-    derivative : int
+    d : int, optional
+        Derivative used to calculate roughness. When ``d = 2``, the 2nd
+        derivative (i.e. the curvature) of the data is used to calculate
+        roughness.
+    lmbd : float, optional
+        Scaled regularization parameter; larger values give smoother results.
+        If given, only the smoothed values are returned.
+    derivative : int, optional
         Return derivative of given order. The given value is added to the
         smoothing derivative, `d`, such that the returned derivative has the
-        smoothness given by the input to `d`.
-    d : int
-        Derivative used to calculate roughness. When `d = 2`, the 2nd derivative
-        (i.e. the curvature) of the data is used to calculate roughness.
-    stdev : float
+        smoothness given by the input to `d`. The returned array has
+        ``len(xhat) - derivative`` points located at
+        ``derivative_points(xhat, derivative)``.
+    xhat : array_like, 1D, optional
+        A vector of x-values to use for the smooth curve; must be strictly
+        increasing. Defaults to `x`.
+    stdev : float, optional
         When provided, determine optimal value for lambda by matching the
         provided value with the standard deviation of yhat-y; if the option
-        'relative' is True, then a relative standard deviation is inferred.
-    lmbd : float
-        Scaled regularization parameter; larger values give smoother results.
-    lmbd_guess : float
-        The initial value for lambda used in the iterative minimization
-        algorithm to find the optimal value.
-    weights : 1D array
-        A vector of weighting values for fitting each point in the data.
-    relative : bool
+        `relative` is True, then a relative standard deviation is inferred.
+    lmbd_guess : float, optional
+        Centre (in log scale) of the range searched for the optimal lambda;
+        by default ``1e-8`` to ``1e8`` is searched (see ``lambda_search``).
+    weights : array_like, 1D, optional
+        A vector of non-negative weighting values for fitting each data point.
+    relative : bool, optional
         Use relative differences for the goodness of fit term.
-    midpointrule : bool
+    midpointrule : bool, optional
         Use the midpoint rule for the integration terms rather than a
-        direct sum; this option conflicts with the option "xhat".
+        direct sum; this option is ignored if `xhat` is provided.
 
     Returns
     -------
-    y_smooth : 1D array
-        The smooth y-values
-    lmbd : float, optional
-        'Optimal' scaled regularization parameter. Returned unless it is
-        provided as an input parameter.
+    y_smooth : ndarray
+        The smooth y-values (or their derivative, if `derivative` > 0).
+    lmbd : float
+        'Optimal' scaled regularization parameter. Only returned when `lmbd`
+        is not provided as an input parameter.
 
-    Example
+    Examples
     --------
     >>> import numpy as np
-    >>> import scikits.datasmooth as ds
-    >>> import matplotlib.pyplot as plt
-    >>> npts = 100
-    >>> x = np.linspace(0,2*np.pi,npts)
-    >>> y = np.sin(x)
-    >>> y = y + 1e-1*np.random.randn(npts)
-    >>> yh,lmbd = ds.smooth_data (x, y, d=4, stdev=1e-1)
-    >>> plt.plot(x,y,'o',x,yh)
-
+    >>> from scikits import datasmooth as ds
+    >>> rng = np.random.default_rng(0)
+    >>> x = np.linspace(0, 2*np.pi, 100)
+    >>> y = np.sin(x) + 0.1*rng.standard_normal(x.size)
+    >>> yh, lmbd = ds.smooth_data(x, y, d=4, stdev=0.1)
+    >>> dydx = ds.smooth_data(x, y, d=2, lmbd=lmbd, derivative=1)
     """
     if xhat is not None and midpointrule:
-        print('warning: midpointrule is currently not used if xhat is provided '
-              '(since x, y may be scattered)')
+        warnings.warn("midpointrule is not used when xhat is provided "
+                      "(since x, y may be scattered)", UserWarning,
+                      stacklevel=2)
         midpointrule = False
+    derivative = _as_order(derivative, "derivative")
     return_lambda = lmbd is None
-    d += derivative
-    data = Data(x, y, xhat)
-    matrices = RegularizationMatrices(data, d, weights, relative, midpointrule)
+    problem = _RegularizationProblem(x, y, xhat, _as_order(d) + derivative,
+                                     weights, relative, midpointrule)
     if lmbd is None:
-        lmbd = optimal_lambda(lmbd_guess, data, matrices, stdev, relative)
-    y_smooth = regularize_data(lmbd, data, matrices)
-    return_val = y_smooth
-    if not derivative == 0:
-        return_val = calc_derivative(data.xhat, y_smooth, derivative)
+        if stdev is None:
+            lmbd = _minimize_log10(problem.gcv, lmbd_guess)
+        else:
+            lmbd = _minimize_log10(
+                lambda lm: problem.stdev_mismatch(lm, stdev, relative),
+                lmbd_guess)
+            achieved = stdev + np.sqrt(problem.stdev_mismatch(lmbd, stdev,
+                                                              relative))
+            if abs(achieved - stdev) > 0.01 * stdev:
+                warnings.warn(f"could not match stdev={stdev:.3g}; the closest "
+                              f"is about {achieved:.3g}", RuntimeWarning,
+                              stacklevel=2)
+    elif lmbd < 0:
+        raise ValueError("lmbd must be non-negative")
+    y_smooth = problem.solve(lmbd)
+    if derivative:
+        y_smooth = calc_derivative(problem.xhat, y_smooth, derivative)
     if return_lambda:
-        return return_val, lmbd
-    return return_val
+        return y_smooth, lmbd
+    return y_smooth
 
 
-def regularize_data(lmbd, data, matrices):
-    A, b = matrices.build_linear_system(lmbd, data)
-    yhat = solve(A, b)
-    return as_array1d(yhat)
+def smooth_data_constr(x, y, d, lmbd, inequality=None, equality=None,
+                       xhat=None, weights=None, relative=False,
+                       midpointrule=False):
+    """Smooth `y` vs. `x` by Tikhonov regularization subject to constraints.
 
-def optimal_lambda(lmbd_guess, data, matrices, stdev, relative):
-    if stdev is None:
-        args = (data, matrices)
-        return fmin(variance_gcv, lmbd_guess, args)
-    else:
-        args = (data, matrices, stdev, relative)
-        return fmin(variance_std, lmbd_guess, args)
+    Linear constraints on the smooth solution are enforced by solving a
+    quadratic program with ``cvxopt`` (an optional dependency). Determination
+    of the optimal regularization parameter is not implemented, so `d` and
+    `lmbd` are required.
 
-def fmin(func, x0, args=None):
-    """Minimize given function starting with given initial guess
+    Parameters
+    ----------
+    x, y, d, lmbd, xhat, weights, relative, midpointrule
+        As for :func:`smooth_data`.
+    inequality : tuple of array_like (Ain, bin), optional
+        Inequality constraints, i.e. ``Ain @ yhat <= bin``.
+    equality : tuple of array_like (Aeq, beq), optional
+        Equality constraints, i.e. ``Aeq @ yhat == beq``.
 
-    This function wraps `scipy.optimize.fmin`; adjust keyword arguments using
-    module level variable, `fmin_options`.
+    Returns
+    -------
+    yhat : ndarray
+        The smooth y-values.
     """
-    log_x0 = np.log10(x0)
-    output = optimize.fmin(func, log_x0, args, full_output=True, **fmin_options)
-    log_x = output[0][0]
-    warnflag = output[4]
-    if warnflag:
-        print ('Warning: maximum number of function evaluations exceeded.')
-    return 10**log_x
+    if cvxopt is None:
+        raise ImportError("smooth_data_constr requires the optional 'cvxopt' "
+                          "package (pip install cvxopt)")
+    if xhat is not None and midpointrule:
+        warnings.warn("midpointrule is not used when xhat is provided "
+                      "(since x, y may be scattered)", UserWarning,
+                      stacklevel=2)
+        midpointrule = False
+    if lmbd < 0:
+        raise ValueError("lmbd must be non-negative")
+    problem = _RegularizationProblem(x, y, xhat, d, weights, relative,
+                                     midpointrule)
+    A = problem.MtWM + lmbd * problem.DtUD
 
-def variance_gcv(log10lmbd, data, matrices):
-    """Return squared variance from generalized cross-validation.
+    def _mat(a, ncols=None):
+        a = np.asarray(a, dtype=float)
+        a = a.reshape(-1, 1) if ncols is None else np.atleast_2d(a)
+        return cvxopt.matrix(np.ascontiguousarray(a))
 
-    Solve for optimal lambda by using this function with fmin.
-    """
-    # TODO: implement Eiler's partial H computation for large datasets
-    lmbd = 10**np.asarray(log10lmbd).item()
-    A, b = matrices.build_linear_system(lmbd, data)
-    yhat = solve(A, b)
-    M = matrices.M
-    y = matrices.as_column_vector(data.y)
-    H = M * solve(A, M.T * matrices.W)
-    y_diff = M * yhat - y
-    variance = y_diff.T * y_diff / data.N / (1 - np.trace(H)/data.N)**2
-    return variance
+    G = h = Aeq = beq = None
+    if inequality is not None:
+        G, h = _mat(inequality[0], problem.Nhat), _mat(inequality[1])
+    if equality is not None:
+        Aeq, beq = _mat(equality[0], problem.Nhat), _mat(equality[1])
 
-def variance_std(log10lmbd, data, matrices, stdev, relative):
-    """Return squared difference between the standard deviation of (y - yhat)
-
-    Solve for optimal lambda by using this function with fmin.
-    """
-    lmbd = 10**np.asarray(log10lmbd).item()
-    yhat = regularize_data(lmbd, data, matrices)
-    y_diff = dot_array1d(matrices.M, yhat) - data.y
-    if relative:
-        y_diff = y_diff / data.y.astype(float)
-    stdevd = np.std(y_diff,ddof=1)
-    return (stdevd - stdev)**2
-
-
-class Data(object):
-    """Data structure for storing `x`, `y` data."""
-
-    def __init__(self, x, y, xhat=None):
-        self.x = x
-        self.y = y
-        if xhat is None:
-            xhat = x
-        self.xhat = xhat
-        self.N = x.size
-        self.Nhat = xhat.size
-        self._validate_data()
-
-    def _validate_data(self):
-        if not self.x.size == self.y.size:
-            raise ValueError('x and y must be equal length 1D arrays')
-        if not all(np.diff(self.xhat)>0):
-            if np.array_equal(self.xhat, self.x):
-                raise ValueError('x must be monotonically increasing if a '
-                                 'separate xhat is not provided')
-            else:
-                raise ValueError('xhat must be monotonically increasing')
-        # this check is not needed anymore with new linear mapping code, JJS 4/8/11
-        #if self.x.min() < self.xhat.min() or self.xhat.max() < self.x.max():
-        #    raise ValueError('xhat must at least span the data')
-
-
-class RegularizationMatrices(object):
-
-    def __init__(self, data, d, weights, relative, midpointrule):
-        self.d = d
-        self._weights = weights
-        self._relative = relative
-        self._midpointrule = midpointrule
-        self.D = self.derivative_matrix(data, d)
-        self.M = self._mapping_matrix(data)
-        self.U, self.W = self._weight_matrices(data)
-
-    def as_column_vector(self, x):
-        return np.asmatrix(x).T
-
-    def build_linear_system(self, lmbd, data):
-        M = self.M
-        D = self.D
-        U = self.U
-        W = self.W
-        y = self.as_column_vector(data.y)
-        delta = float(np.trace(D.T*D)) / float(data.Nhat**(2+self.d))
-        A = M.T * W * M + lmbd * delta**(-1) * D.T * U * D
-        b = M.T * W * y
-        return A, b
-
-    def derivative_matrix(self, data, d):
-        """Return order `d` derivative matrix."""
-        D = derivative_matrix(data.xhat, d)
-        return np.asmatrix(D)
-
-    def _mapping_matrix(self, data):
-        """Linear interpolation mapping matrix, which maps `yhat` to `y`."""
-        # map the scattered points to the appriate index of the smoothed points
-        idx = np.searchsorted(data.xhat,data.x,'right') - 1
-        # allow for "extrapolation"; i.e. for xhat extremum to be interior to x
-        idx[idx==-1] += 1
-        idx[idx==data.Nhat-1] += -1
-        # create the linear interpolation matrix
-        M2 = (data.x - data.xhat[idx])/(data.xhat[idx+1] - data.xhat[idx])
-        M1 = 1 - M2
-        j = list(range(data.N))
-        M = np.zeros((data.N,data.Nhat))
-        M[j,idx[j]] = M1
-        M[j,idx[j]+1] = M2
-        return np.asmatrix(M)
-
-    def _weight_matrices(self, data):
-        if self._weights is not None:
-            W = np.diag(self._weights)
-        else:
-            W = np.identity(data.N)
-        if self._relative:
-            Yinv = np.diag(1.0 / data.y)
-            W = np.dot(W, Yinv**2)
-        if self._midpointrule:
-            U, W = self._apply_midpoint_rule(data, W)
-        else:
-            U = np.identity(data.Nhat - self.d)
-        return np.asmatrix(U), np.asmatrix(W)
-
-    def _apply_midpoint_rule(self, data, W):
-        B = self._integration_matrix(data)
-        W = np.dot(W, B)
-        U = self._submatrix_of_integration_matrix(B)
-        return U, W
-
-    def _integration_matrix(self, data):
-        """Return integration matrix based on the midpoint rule."""
-        ones = np.ones(data.N - 1)
-        Bhat = np.diag(-ones, -1) + np.diag(ones, 1)
-        Bhat[0, 0] = -1
-        Bhat[-1, -1] = 1
-        B = np.diag(np.dot(Bhat, data.x)) / 2.0
-        return B
-
-    def _submatrix_of_integration_matrix(self, B):
-        """Return integration matrix whose size matches derivative matrix."""
-        d = self.d
-        start = int(np.floor(d/2))
-        end = -start if is_even(d) else -(start + 1)
-        b_slice = slice(start, end)
-        return B[b_slice, b_slice]
-
-
-if incl_const: # constrained smoothing code that depends on cvxopt
-    def smooth_data_constr(x, y, d, lmbd, inequality=None, equality=None, xhat=None,
-                         weights=None, relative=False, midpointrule=False):
-        """
-        Smooths y vs. x values by Tikhonov regularization. This version
-        assumes that constraints are provided, hence a quadratic program
-        iterative method is used to find the solution.  In addition to x
-        and y, required input paramters includes the smoothing derivative
-        d and the regularization parameter lmbd.  Determination of the
-        optimal regularization parameter is not implemented.
-
-        Optional parameters
-        -------------------
-        inequality : tuple of numpy arrays (Ain, bin)
-            Inequality constraints, i.e. Ain*yhat <= bin.
-        equality : tuple of numpy arrays (Aeq, beq)
-            Equality constraints, i.e. Aeq*yhat = beq.
-        xhat : 1D array
-            A vector of x-values to use for the smooth curve; must be
-            monotonically increasing.
-        weights : 1D array
-            A vector of weighting values for fitting each point in the data.
-        relative : bool
-            Use relative differences for the goodnes of fit term
-        midpointrule : bool
-            Use the midpoint rule for the integration terms rather than a
-            direct sum; this option conflicts with the option "xhat"
-
-        Returns
-        -------
-        yhat : 1D array
-            The smooth y-values
-        """
-        Ain, bin, Aeq, beq = (None,)*4
-        if inequality is not None:
-            Ain = float_matrix(inequality[0])
-            bin = float_matrix(inequality[1])
-        if equality is not None:
-            Aeq = float_matrix(equality[0])
-            beq = float_matrix(equality[1])
-
-        if xhat is not None and midpointrule:
-            print ('warning: midpointrule is currently not used if xhat is '
-                   'provided (since x,y may be scattered)')
-            midpointrule = False
-        if xhat is None:
-            xhat = x
-        data = Data(x, y, xhat)
-        matrices = CRegularizationMatrices(data, d, weights, relative, midpointrule)
-        A, b = matrices.build_linear_system(lmbd, data)
-
-        sol = cvxslvrs.qp(A, -b, Ain, bin, Aeq, beq)
-        if not sol['status'] == 'optimal':
-            print ('Warning: the solution did not fully converge')
-
-        return np.asarray(sol['x'])[:,0]
-
-
-    def float_matrix(val):
-        return cvxopt.matrix(val.astype(float))
-
-    class CRegularizationMatrices(RegularizationMatrices):
-        def as_column_vector(self, x):
-            return cvxopt.matrix(x.copy())
-        def derivative_matrix(self, data, d):
-            D = super(CRegularizationMatrices, self).derivative_matrix(data, d)
-            return cvxopt.matrix(D)
-        def _mapping_matrix(self, data):
-            M = super(CRegularizationMatrices, self)._mapping_matrix(data)
-            return cvxopt.matrix(M)
-        def _weight_matrices(self, data):
-            U, W = super(CRegularizationMatrices, self)._weight_matrices(data)
-            return cvxopt.matrix(U), cvxopt.matrix(W)
-
-#if __name__ == '__main__':
-#    import nose
-#    nose.runmodule('test_regression.py')
+    sol = _cvxsolvers.qp(_mat(A, problem.Nhat), _mat(-problem.MtWy), G, h,
+                         Aeq, beq, options={"show_progress": False})
+    if sol["status"] != "optimal":
+        warnings.warn("the constrained solution did not fully converge "
+                      f"(status: {sol['status']})", RuntimeWarning,
+                      stacklevel=2)
+    return np.asarray(sol["x"]).ravel()
