@@ -11,7 +11,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-24.04, python: "3.9", deps: "numpy==1.23.* scipy==1.9.*" }
+          - { os: ubuntu-24.04, python: "3.9", deps: "numpy==1.24.* scipy==1.10.*" }
           - { os: ubuntu-latest, python: "3.11", deps: "'numpy<2' scipy" }
           - { os: ubuntu-latest, python: "3.12", deps: "numpy scipy cvxopt matplotlib" }
           - { os: ubuntu-latest, python: "3.13", deps: "numpy scipy cvxopt matplotlib" }

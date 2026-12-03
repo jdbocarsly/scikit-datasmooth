@@ -9,7 +9,8 @@ datasmooth 0.8.0 (unreleased)
 - Packaging moved from setup.py to pyproject.toml; ``scikits`` is now a
   PEP 420 implicit namespace package. The import path
   ``from scikits import datasmooth`` is unchanged. Requires Python >= 3.9,
-  NumPy >= 1.23 (incl. 2.x), SciPy >= 1.9.
+  NumPy >= 1.24 (incl. 2.x), SciPy >= 1.10. (The NumPy 1.23 / SciPy 1.9
+  wheels give wrong linear-algebra results on some recent Intel CPUs.)
 - Removed uses of ``np.matrix``.
 - Fixed: the automatic choice of lambda (GCV or stdev) frequently returned
   the initial guess unchanged (lambda = 1.0). The Nelder-Mead simplex started

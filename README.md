@@ -47,7 +47,7 @@ cd scikit-datasmooth
 pip install -e ".[test]"        # + pytest, mpmath; add ,constrained for cvxopt
 ```
 
-Requires Python ≥ 3.9, NumPy ≥ 1.23 (including 2.x) and SciPy ≥ 1.9.
+Requires Python ≥ 3.9, NumPy ≥ 1.24 (including 2.x) and SciPy ≥ 1.10.
 
 ## Usage
 
